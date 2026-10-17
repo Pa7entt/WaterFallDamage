@@ -1,0 +1,20 @@
+name: WaterFallDamage
+version: '1.0.0'
+main: dev.mvndicraft.waterfalldamage.WaterFallDamagePlugin
+api-version: '1.21'
+folia-supported: true
+description: Realistic fall damage when landing in water after a long fall. Folia-ready.
+author: MVNDI
+website: https://github.com/Pa7entt
+
+commands:
+  waterfalldamage:
+    description: Reload the WaterFallDamage configuration.
+    usage: /<command> reload
+    permission: waterfalldamage.reload
+    aliases: [wfd]
+
+permissions:
+  waterfalldamage.reload:
+    description: Allows reloading the WaterFallDamage configuration.
+    default: op

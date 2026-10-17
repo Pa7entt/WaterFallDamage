@@ -1,0 +1,27 @@
+# ============================================================
+#  WaterFallDamage configuration
+# ============================================================
+
+# Fall distance (in blocks) required before entering water deals damage.
+# Falls shorter than this are negated by the water, exactly like vanilla.
+fall-threshold: 15.0
+
+# How damage is computed once the threshold is met:
+#
+#   VANILLA - standard vanilla fall damage rules applied to the full
+#             distance fallen:  ceil(distance - 3.0)
+#             e.g. falling 20 blocks -> 17 damage (8.5 hearts)
+#
+#   EXCESS  - only the distance beyond the threshold counts (minimum 1):
+#             ceil(distance - fall-threshold)
+#             e.g. falling 20 blocks -> 5 damage (2.5 hearts)
+damage-formula: VANILLA
+
+# Hard cap on the damage of a single water landing. 0 = uncapped.
+max-damage: 0.0
+
+# Splash particles + splash sound at the point of water entry.
+impact-effects: true
+
+# Log every water impact to the server console (for testing/tuning).
+debug: false
