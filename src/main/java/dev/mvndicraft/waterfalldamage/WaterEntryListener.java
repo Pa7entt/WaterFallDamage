@@ -2,6 +2,7 @@ package dev.mvndicraft.waterfalldamage;
 
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -14,12 +15,14 @@ import org.bukkit.Sound;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
-import org.bukkit.entity.Player;
 import org.bukkit.damage.DamageSource;
 import org.bukkit.damage.DamageType;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
@@ -27,17 +30,27 @@ import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.potion.PotionEffectType;
 
 /**
- * Detects "long fall ends in water" and applies realistic fall damage.
+ * Detects "long fall ends in something that would have saved you" and applies
+ * realistic fall damage.
  *
- * <h2>Why custom tracking instead of {@code player.getFallDistance()}?</h2>
- * The server zeroes a player's fall distance the moment their feet touch
- * water (that is exactly how vanilla negates water fall damage), and no
- * {@code EntityDamageEvent} with cause FALL is ever fired for a water
- * landing. Reading {@code getFallDistance()} during the water-entry move is
- * therefore a race against the vanilla reset. Instead we track each fall
- * ourselves: while a player is airborne we remember the highest Y they
- * reached (the apex of the fall), and the moment their feet enter a water
- * block we compute {@code apex - entryY} - a deterministic fall distance.
+ * <p>Vanilla negates fall damage for a set of landing surfaces: water, cobwebs,
+ * scaffolding, hay bales, honey blocks, slime blocks, powder snow and sweet
+ * berry bushes. The server zeroes a player's fall distance the moment they
+ * touch one of them, and no {@code EntityDamageEvent} with cause FALL is ever
+ * fired. Reading {@code getFallDistance()} during the landing move is
+ * therefore a race against the vanilla reset.</p>
+ *
+ * <p>Instead we track each fall ourselves: while a player is airborne we
+ * remember the highest Y they reached (the apex of the fall), and the moment
+ * they touch a fall-negating surface we compute {@code apex - contactY} - a
+ * deterministic fall distance. Falls of at least the configured threshold then
+ * hurt exactly like a ground impact.</p>
+ *
+ * <h2>Riding an entity</h2>
+ * Vanilla gives a fall to the mount, not the rider: a boat breaks and a horse
+ * takes damage while the player walks away unhurt. The apex is therefore also
+ * tracked while riding, and when the mount takes FALL damage the rider is
+ * charged too (config: {@code rider-damage}).
  *
  * <h2>Folia compliance</h2>
  * <ul>
@@ -48,20 +61,35 @@ import org.bukkit.potion.PotionEffectType;
  *       events arrive from different region threads over time.</li>
  *   <li>The damage itself runs one tick later on the player's
  *       {@code EntityScheduler} (Folia's entity-bound region scheduler), so
- *       vanilla water-entry physics settle first and the player is always
+ *       vanilla landing physics settle first and the player is always
  *       modified by its owning thread.</li>
- *   <li>The splash effects run on the {@code RegionScheduler} bound to the
- *       water block's location - a location-bound region task.</li>
+ *   <li>The impact effects run on the {@code RegionScheduler} bound to the
+ *       contact location - a location-bound region task.</li>
+ *   <li>Rider damage is applied from the mount's own FALL damage event, which
+ *       Folia fires on the region thread that owns the mount; a passenger
+ *       always shares its vehicle's region.</li>
  *   <li>No {@code Bukkit.getScheduler()} / global scheduler anywhere.</li>
  * </ul>
  */
 public final class WaterEntryListener implements Listener {
 
+    /**
+     * Surfaces whose contact reads as a water impact (splash particles +
+     * splash sound instead of block debris).
+     */
+    private static final Set<Material> WATER_SURFACES = Set.of(
+            Material.WATER,
+            Material.BUBBLE_COLUMN,
+            Material.KELP,
+            Material.KELP_PLANT,
+            Material.SEAGRASS,
+            Material.TALL_SEAGRASS);
+
     private final WaterFallDamagePlugin plugin;
 
     /**
-     * Highest Y the player reached since last touching ground or water
-     * (the apex of the current fall), keyed by player UUID.
+     * Highest Y the player reached since last touching a fall-negating surface
+     * or solid ground (the apex of the current fall), keyed by player UUID.
      */
     private final Map<UUID, Double> fallApex = new ConcurrentHashMap<>();
 
@@ -89,7 +117,6 @@ public final class WaterEntryListener implements Listener {
                 || player.getGameMode() == GameMode.SPECTATOR
                 || player.isFlying()
                 || player.isGliding()
-                || player.isInsideVehicle()
                 || player.isClimbing()
                 || player.hasPotionEffect(PotionEffectType.SLOW_FALLING)) {
             fallApex.remove(id);
@@ -101,29 +128,90 @@ public final class WaterEntryListener implements Listener {
             return;
         }
 
-        final boolean toWater = isWaterish(to.getBlock());
-        final boolean fromWater = isWaterish(event.getFrom().getBlock()) || player.isInWater();
-
-        if (toWater) {
-            Double apex = fallApex.remove(id);
-            if (!fromWater && apex != null) {
-                double fallen = apex - to.getY();
-                if (fallen >= plugin.getFallThreshold()) {
-                    applyWaterImpact(player, to.clone(), fallen);
-                }
+        // Riding: vanilla charges the mount, not the rider, so keep tracking
+        // the apex and let onMountFallDamage bill the rider on landing.
+        if (player.isInsideVehicle()) {
+            final Entity mount = player.getVehicle();
+            final Location mountLocation = mount == null ? null : mount.getLocation();
+            if (mountLocation == null
+                    || isGrounded(mountLocation)
+                    || softSurfaceAt(mountLocation) != null) {
+                // The mount is supported (riding along the ground, floating on
+                // water): the next fall starts fresh from here, otherwise
+                // riding up a hill would accumulate height as "fall distance".
+                fallApex.remove(id);
+                return;
             }
-            return; // swimming/moving inside water - nothing left to track
+            fallApex.merge(id, to.getY(), Math::max);
+            return;
         }
 
-        if (fromWater || isGrounded(to)) {
-            // Was already in water, or this fall ended on solid ground:
-            // the next fall starts fresh from here.
+        // Landing in/on a surface that would otherwise save the player.
+        final Material contact = softSurfaceAt(to);
+        if (contact != null) {
+            final Double apex = fallApex.remove(id);
+            // Touching the same surface continuously (swimming, walking along
+            // a row of hay bales) is not a new impact.
+            if (apex != null && softSurfaceAt(event.getFrom()) == null && !player.isInWater()) {
+                final double fallen = apex - to.getY();
+                if (fallen >= plugin.getFallThreshold()) {
+                    applyImpact(player, to.clone(), fallen, contact);
+                }
+            }
+            return;
+        }
+
+        if (isGrounded(to)) {
+            // Fall ended on solid ground: vanilla handles it, the next fall
+            // starts fresh from here.
             fallApex.remove(id);
             return;
         }
 
         // Airborne: remember the highest point of this fall so far.
         fallApex.merge(id, to.getY(), Math::max);
+    }
+
+    /**
+     * Charges the rider when the entity carrying them lands hard. Vanilla hands
+     * the whole fall to the mount (boats break, horses take damage) and leaves
+     * the passenger untouched; with {@code rider-damage} enabled the rider is
+     * hurt as well, using the fall tracked in {@link #onMove(PlayerMoveEvent)}.
+     */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onMountFallDamage(EntityDamageEvent event) {
+        if (!plugin.isRiderDamage() || event.getCause() != EntityDamageEvent.DamageCause.FALL) {
+            return;
+        }
+        final Entity mount = event.getEntity();
+        if (mount instanceof Player) {
+            return; // a player's own fall - already handled in onMove
+        }
+        for (Entity passenger : mount.getPassengers()) {
+            if (!(passenger instanceof Player player)) {
+                continue;
+            }
+            final Double apex = fallApex.remove(player.getUniqueId());
+            if (apex == null) {
+                continue;
+            }
+            final double fallen = apex - player.getLocation().getY();
+            if (fallen < plugin.getFallThreshold()) {
+                continue;
+            }
+            final double damage = plugin.computeDamage(fallen);
+            if (damage <= 0.0) {
+                continue;
+            }
+            // The mount's region thread owns the mount, and a passenger always
+            // shares its vehicle's region, so the rider may be modified here.
+            player.setFallDistance(0.0f);
+            player.damage(damage, DamageSource.builder(DamageType.FALL).build());
+            if (plugin.isDebug()) {
+                plugin.getLogger().info(player.getName() + " fell " + blocks(fallen)
+                        + " on " + mount.getType() + " -> " + damage + " damage");
+            }
+        }
     }
 
     @EventHandler
@@ -138,22 +226,25 @@ public final class WaterEntryListener implements Listener {
 
     /**
      * Applies impact damage for a fall of {@code fallen} blocks that ended at
-     * {@code waterEntry}. On Folia an entity may only be modified by the
-     * thread that owns its region, so the damage runs one tick later on the
-     * player's entity scheduler, and the splash effects run on the region
-     * scheduler bound to the water block's location.
+     * {@code contact}. On Folia an entity may only be modified by the thread
+     * that owns its region, so the damage runs one tick later on the player's
+     * entity scheduler, and the impact effects run on the region scheduler
+     * bound to the contact location.
      */
-    private void applyWaterImpact(Player player, Location waterEntry, double fallen) {
+    private void applyImpact(Player player, Location contact, double fallen, Material surface) {
         final double damage = plugin.computeDamage(fallen);
         if (damage <= 0.0) {
             return;
         }
 
-        // Folia: entity-bound region task, 1 tick after entry, so vanilla
-        // water physics settle before we act on the player.
+        // Folia: entity-bound region task, 1 tick after contact, so vanilla
+        // landing physics settle before we act on the player.
         player.getScheduler().runDelayed(plugin, task -> {
-            if (!player.isOnline() || player.isDead() || !player.isInWater()) {
-                return; // logged off, died, or bounced out in the meantime
+            if (!player.isOnline() || player.isDead()) {
+                return; // logged off or died in the meantime
+            }
+            if (!player.isInWater() && softSurfaceAt(player.getLocation()) == null) {
+                return; // bounced/fell out of the surface in the meantime
             }
             player.setFallDistance(0.0f);
             // A FALL DamageSource keeps full vanilla semantics: Feather Falling,
@@ -163,23 +254,52 @@ public final class WaterEntryListener implements Listener {
         }, null, 1L);
 
         if (plugin.isImpactEffects()) {
-            // Folia: location-bound region task for the splash at the exact
-            // point of water entry.
-            Bukkit.getRegionScheduler().run(plugin, waterEntry, task -> {
-                World world = waterEntry.getWorld();
+            // Folia: location-bound region task for the effect at the exact
+            // point of contact.
+            Bukkit.getRegionScheduler().run(plugin, contact, task -> {
+                World world = contact.getWorld();
                 if (world == null) {
                     return;
                 }
-                world.spawnParticle(Particle.SPLASH,
-                        waterEntry.clone().add(0.0, 0.15, 0.0), 40, 0.3, 0.15, 0.3, 0.15);
-                world.playSound(waterEntry, Sound.ENTITY_PLAYER_SPLASH, 1.0f, 1.0f);
+                Location effect = contact.clone().add(0.0, 0.15, 0.0);
+                if (WATER_SURFACES.contains(surface)) {
+                    world.spawnParticle(Particle.SPLASH, effect, 40, 0.3, 0.15, 0.3, 0.15);
+                    world.playSound(contact, Sound.ENTITY_PLAYER_SPLASH, 1.0f, 1.0f);
+                } else {
+                    world.spawnParticle(Particle.BLOCK, effect, 40,
+                            0.3, 0.2, 0.3, 0.0, surface.createBlockData());
+                    world.playSound(contact, Sound.ENTITY_PLAYER_SMALL_FALL, 1.0f, 0.8f);
+                }
             });
         }
 
         if (plugin.isDebug()) {
-            plugin.getLogger().info(player.getName() + " hit water after "
-                    + String.format(Locale.ROOT, "%.1f", fallen) + " blocks -> " + damage + " damage");
+            plugin.getLogger().info(player.getName() + " hit " + surface + " after "
+                    + blocks(fallen) + " blocks -> " + damage + " damage");
         }
+    }
+
+    private static String blocks(double fallen) {
+        return String.format(Locale.ROOT, "%.1f", fallen);
+    }
+
+    /**
+     * The fall-negating block the player is touching at {@code loc}: either the
+     * block their feet are inside (water, cobweb, powder snow, ...) or, for
+     * surfaces you stand on top of (scaffolding, hay bale, honey block, ...),
+     * the block directly underneath. Returns {@code null} when nothing
+     * fall-negating is in contact.
+     */
+    private Material softSurfaceAt(Location loc) {
+        Block feet = loc.getBlock();
+        if (plugin.isNegatingBlock(feet.getType())) {
+            return feet.getType();
+        }
+        Block below = feet.getRelative(BlockFace.DOWN);
+        if (plugin.isNegatingBlock(below.getType())) {
+            return below.getType();
+        }
+        return null;
     }
 
     /**
@@ -190,20 +310,5 @@ public final class WaterEntryListener implements Listener {
      */
     private static boolean isGrounded(Location to) {
         return to.getBlock().getRelative(BlockFace.DOWN).getType().isSolid();
-    }
-
-    /**
-     * Water-like blocks whose surface counts as "entering water".
-     * Kelp, seagrass and bubble columns are waterlogged/suspended fluids -
-     * vanilla treats contact with them as water contact, so we do too.
-     */
-    private static boolean isWaterish(Block block) {
-        Material type = block.getType();
-        return type == Material.WATER
-                || type == Material.BUBBLE_COLUMN
-                || type == Material.KELP
-                || type == Material.KELP_PLANT
-                || type == Material.SEAGRASS
-                || type == Material.TALL_SEAGRASS;
     }
 }

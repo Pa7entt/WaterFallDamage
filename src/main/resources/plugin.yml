@@ -1,9 +1,9 @@
 name: WaterFallDamage
-version: '1.0.0'
+version: '1.1.0'
 main: dev.mvndicraft.waterfalldamage.WaterFallDamagePlugin
 api-version: '1.21'
 folia-supported: true
-description: Realistic fall damage when landing in water after a long fall. Folia-ready.
+description: Realistic fall damage when a long fall lands on water, cobwebs, scaffolding or any other fall-negating surface. Folia-ready.
 author: MVNDI
 website: https://github.com/Pa7entt
 

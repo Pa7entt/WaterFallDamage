@@ -6,7 +6,7 @@
 
     <groupId>dev.mvndicraft</groupId>
     <artifactId>waterfalldamage</artifactId>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
     <packaging>jar</packaging>
 
     <name>WaterFallDamage</name>
@@ -25,12 +25,12 @@
     </repositories>
 
     <dependencies>
-        <!-- Paper API 1.21.1: contains the Folia region/entity scheduler
+        <!-- Paper API 1.21.11: contains the Folia region/entity scheduler
              interfaces (io.papermc.paper.threadedregions.scheduler.*). -->
         <dependency>
             <groupId>io.papermc.paper</groupId>
             <artifactId>paper-api</artifactId>
-            <version>1.21.1-R0.1-SNAPSHOT</version>
+            <version>1.21.11-R0.1-SNAPSHOT</version>
             <scope>provided</scope>
         </dependency>
     </dependencies>

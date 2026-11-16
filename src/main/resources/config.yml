@@ -2,8 +2,8 @@
 #  WaterFallDamage configuration
 # ============================================================
 
-# Fall distance (in blocks) required before entering water deals damage.
-# Falls shorter than this are negated by the water, exactly like vanilla.
+# Fall distance (in blocks) required before landing on a fall-negating
+# surface deals damage. Shorter falls are absorbed exactly like vanilla.
 fall-threshold: 15.0
 
 # How damage is computed once the threshold is met:
@@ -17,11 +17,37 @@ fall-threshold: 15.0
 #             e.g. falling 20 blocks -> 5 damage (2.5 hearts)
 damage-formula: VANILLA
 
-# Hard cap on the damage of a single water landing. 0 = uncapped.
+# Hard cap on the damage of a single soft landing. 0 = uncapped.
 max-damage: 0.0
 
-# Splash particles + splash sound at the point of water entry.
+# Splash / debris particles and an impact sound at the contact point.
 impact-effects: true
 
-# Log every water impact to the server console (for testing/tuning).
+# Log every impact to the server console (for testing/tuning).
 debug: false
+
+# Blocks that vanilla lets you land in/on without fall damage. Landing on any
+# of them now behaves exactly like water: a fall of at least `fall-threshold`
+# blocks hurts. Remove an entry to restore vanilla behaviour for it.
+#
+# Note: this applies the full damage formula - a hay bale or a slime block no
+# longer softens anything once the threshold is reached.
+negating-blocks:
+  - WATER
+  - BUBBLE_COLUMN
+  - KELP
+  - KELP_PLANT
+  - SEAGRASS
+  - TALL_SEAGRASS
+  - COBWEB
+  - SCAFFOLDING
+  - HAY_BLOCK
+  - HONEY_BLOCK
+  - SLIME_BLOCK
+  - POWDER_SNOW
+  - SWEET_BERRY_BUSH
+
+# Fall damage for a player riding a vehicle or mount that lands hard.
+# Vanilla gives the whole fall to the entity (a boat breaks, a horse takes
+# damage) and spares the rider; with this enabled the rider is hurt too.
+rider-damage: true
